@@ -14,7 +14,7 @@ The web platform is at [platform.amasamya.com](https://platform.amasamya.com). I
 
 - **Check one page.** 25 audit engines check the open page. Most findings name a WCAG 2.2 criterion and suggest a fix.
 - **Check a whole site.** Site Crawl checks up to 200 pages in one run.
-- **Track changes.** Audit History keeps up to 10 audits for each page. It marks findings as new, regressed, unchanged, or resolved.
+- **Look back at recent audits.** Audit History keeps up to 10 audits for each page.
 - **Run scheduled crawls.** You can set up daily or weekly crawls on the web platform. The extension can send a summary to Slack, Microsoft Teams, or another webhook.
 - **Export results.** Formats include HTML, CSV, JSON, SARIF, plain text, and a report you can save as a PDF.
 - **Use optional Vision AI.** Two tools, Focus Indicator Narrator and Visual Layout Auditor, use your own Anthropic, OpenAI, or Google Gemini API key.
@@ -28,6 +28,7 @@ In version 5.5.2:
 - **Focus results need extra care.** The focus indicator checks can report problems that aren't real. They can also miss a focus outline that has been removed. Always check focus indicators by hand.
 - **The VPAT 2.5 export isn't a complete conformance report.** It covers six criteria. It can say "Supports" because no problem was found, even if a criterion wasn't tested. Don't publish it or send it to customers as an ACR.
 - **There are no separate GIGW 3.0 or IS 17802 checks.** The VPAT export only shows how its six criteria relate to these standards.
+- **Comparisons between audits don't work in the panel.** The panel doesn't load the code that compares audits, so it can't show what changed. A check of the code history and saved release packages found this problem in versions 4.3.0 to 5.5.2.
 - **Interaction Sweep sends simulated key events.** It doesn't press real keys, so confirm any keyboard traps by hand.
 
 ## The 25 audit engines
