@@ -319,7 +319,7 @@
         const finish = (val) => {
           if (settled) return;
           settled = true;
-          try { deps.onTabUpdated && deps.onTabUpdated.removeListener && deps.onTabUpdated.removeListener(listener); } catch (_) {}
+          try { deps.onTabUpdated && deps.onTabUpdated.removeListener && deps.onTabUpdated.removeListener(listener); } catch (_) { /* best-effort: ignore */ }
           resolve(val);
         };
         const timer = setTimeout(() => finish({ status: 'timeout' }), timeoutMs);

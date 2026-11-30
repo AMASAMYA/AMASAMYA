@@ -1,8 +1,11 @@
 /**
- * AMASAMYA Extension - Side Panel v4.3.0
+ * AMASAMYA Extension - Side Panel
+ *
+ * The runtime version comes from the manifest and is injected into
+ * every [data-version-slot] element in panel.html on load.
  *
  * Panels:
- *   1. WCAG Audit      - 24 engines + v4.3.0 Audit Diff and History
+ *   1. WCAG Audit      - 24 engines + Audit Diff and History (v4.3.0)
  *   2. Visual Audit    - Focus Narrator (Module 2) + Visual Layout (Module 1)
  *   3. Settings        - Vision AI API keys
  *   4. Site Crawl      - v4.2.0
@@ -10,6 +13,60 @@
 
 (function () {
   'use strict';
+
+  /* ================================================================
+     VERSION DISPLAY
+
+     Read the live version from the extension manifest and inject it
+     into every [data-version-slot] element in the panel. Removes the
+     hardcoded-string drift that put stale versions in the header,
+     About section, and footer even after the extension was patched.
+  ================================================================ */
+  try {
+    var _mv = (chrome && chrome.runtime && chrome.runtime.getManifest &&
+               chrome.runtime.getManifest().version) || '';
+    if (_mv) {
+      document.querySelectorAll('[data-version-slot]').forEach(function (el) {
+        el.textContent = 'v' + _mv;
+      });
+    }
+  } catch (_) { /* fall through to the hardcoded fallback in the HTML */ }
+
+  /* ================================================================
+     AUTO-FOCUS ON PANEL OPEN (Edge + Firefox parity with Chrome)
+
+     Chrome moves focus into the side-panel document automatically
+     when chrome.sidePanel.open() runs. Edge, despite sharing the
+     Chromium sidePanel API, does not; Firefox's sidebarAction.open()
+     also opens the sidebar with focus still on the triggering page.
+     For a keyboard user pressing Alt+Shift+1, that means the panel
+     appears but their next Tab still cycles the underlying page,
+     not the panel controls.
+
+     Explicitly focus the first panel tab so the shortcut behaves the
+     same way in every browser. The setTimeout defer lets Chrome's
+     own auto-focus settle first; in Chrome the subsequent focus()
+     lands on an already-in-scope element and produces no additional
+     screen-reader utterance beyond what Chrome would say anyway.
+
+     visibilitychange handles re-opens without a reload: side-panel
+     and sidebar documents persist across close/reopen cycles on all
+     three browsers, so DOMContentLoaded fires only once per session.
+  ================================================================ */
+  function focusFirstPanelTab() {
+    try {
+      var firstTab = document.getElementById('ptab-wcag');
+      if (firstTab && typeof firstTab.focus === 'function') {
+        firstTab.focus();
+      }
+    } catch (_) { /* best-effort: ignore */ }
+  }
+  setTimeout(focusFirstPanelTab, 80);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) {
+      setTimeout(focusFirstPanelTab, 80);
+    }
+  });
 
   /* ================================================================
      UTILITIES
@@ -68,6 +125,16 @@
         _drainAnnounce(key);
       }, ANNOUNCE_DWELL_MS);
     }, 50);
+  }
+
+  function safeSetHtml(el, htmlString) {
+    if (!el) return;
+    el.replaceChildren();
+    if (!htmlString) return;
+    const doc = new DOMParser().parseFromString(`<body>${htmlString}</body>`, 'text/html');
+    Array.from(doc.body.childNodes).forEach(node => {
+      el.appendChild(node);
+    });
   }
 
   function escHtml(str) {
@@ -600,7 +667,7 @@
     $('sev-minor').textContent    = minor;
 
     const engines = [...new Set(allFindings.map(f => f.engine))].sort();
-    $('filter-engine').innerHTML = '<option value="all">All Engines</option>';
+    safeSetHtml($('filter-engine'), '<option value="all">All Engines</option>');
     engines.forEach(e => {
       const opt = document.createElement('option');
       opt.value = e; opt.textContent = e;
@@ -609,8 +676,10 @@
 
     $('export-json').disabled      = false;
     $('export-html').disabled      = false;
+    if ($('export-pdf')) $('export-pdf').disabled = false;
     $('export-csv').disabled       = false;
     $('export-text').disabled      = false;
+    if ($('export-vpat')) $('export-vpat').disabled = false;
     $('export-sarif').disabled     = false;
     $('export-annotated').disabled = false;
     $('save-baseline-btn').disabled = false;
@@ -727,7 +796,7 @@
     if (!section || !body) return;
     if (!historyList.length) { section.hidden = true; return; }
     section.hidden = false;
-    body.innerHTML = '';
+    body.replaceChildren();
     historyList.forEach((entry) => {
       const tr    = document.createElement('tr');
       const tdWhen = document.createElement('td');
@@ -857,10 +926,10 @@
     const showDiff = !!diffAgainst && diffTagged.length > 0;
     const colspan  = showDiff ? 6 : 5;
     if (!filteredFindings.length) {
-      tbody.innerHTML = `<tr><td colspan="${colspan}" class="empty-state">No findings match the current filters.</td></tr>`;
+      safeSetHtml(tbody, `<tr><td colspan="${colspan}" class="empty-state">No findings match the current filters.</td></tr>`);
       return;
     }
-    tbody.innerHTML = '';
+    tbody.replaceChildren();
 
     /* v4.3.0: when a diff view is active, build a fast lookup so we
        can annotate each visible row with its diff verdict without
@@ -895,8 +964,12 @@
           tr.appendChild(tdChange);
           if (diffVerdict === 'resolved') tr.classList.add('diff-resolved');
           /* SR: prepend the diff verdict word to the row's aria-label
-             so it lands before the ID/engine/etc columns are read. */
-          tr.setAttribute('aria-label', `${badge.textContent}. ${f.id}. ${f.engine}. ${f.verdict}. ${f.severity}. ${f.issue}.`);
+             so it lands before the ID/engine/etc columns are read.
+             v5.3.2: also include the affected element. */
+          const _elem = (f.element || '').trim();
+          tr.setAttribute('aria-label',
+            `${badge.textContent}. ${f.id}. ${f.engine}. ${f.verdict}. ${f.severity}. ${f.issue}.` +
+            (_elem ? ` Element: ${_elem.slice(0, 120)}.` : ''));
         }
       }
 
@@ -905,14 +978,33 @@
       const tdVer = document.createElement('td'); tdVer.textContent = f.verdict; tdVer.className = `verdict-${(f.verdict||'').toLowerCase()}`;
       const tdSev = document.createElement('td'); tdSev.textContent = f.severity; tdSev.className = `severity-${(f.severity||'').toLowerCase()}`;
 
+      /* v5.3.2 a11y: always set a row-level aria-label including the
+         affected element, so browsing rows tells the SR user which
+         component failed without having to expand every disclosure. */
+      const elemStr = (f.element || '').trim();
+      if (!tr.hasAttribute('aria-label')) {
+        tr.setAttribute('aria-label',
+          `${f.id}. ${f.engine}. ${f.verdict}. ${f.severity}. ${f.issue}.` +
+          (elemStr ? ` Element: ${elemStr.slice(0, 120)}.` : ''));
+      }
+
       const tdIss   = document.createElement('td');
+      /* v5.3.1 a11y: id is derived from f.id (stable across filter
+         changes), not the filter-loop index. role changed from
+         'region' to 'group' so JAWS/NVDA landmark rotor no longer
+         gains one landmark per expanded finding row. */
+      const detailId = `detail-${f.id}`;
       const toggle  = document.createElement('button');
       toggle.className = 'finding-toggle';
       toggle.setAttribute('aria-expanded', 'false');
-      toggle.setAttribute('aria-controls', `detail-${idx}`);
-      toggle.textContent = f.issue;
+      toggle.setAttribute('aria-controls', detailId);
+      /* v5.3.2: prefix issue with element so sighted users see the
+         affected component in the collapsed row too. */
+      toggle.textContent = elemStr
+        ? `[${elemStr.slice(0, 60)}] ${f.issue}`
+        : f.issue;
       toggle.addEventListener('click', () => {
-        const d = $(`detail-${idx}`);
+        const d = document.getElementById(detailId);
         const expanded = toggle.getAttribute('aria-expanded') === 'true';
         const nowExpanded = !expanded;
         toggle.setAttribute('aria-expanded', String(nowExpanded));
@@ -925,16 +1017,24 @@
       });
 
       const detail = document.createElement('div');
-      detail.id = `detail-${idx}`; detail.className = 'finding-detail';
-      detail.setAttribute('role', 'region');
+      detail.id = detailId; detail.className = 'finding-detail';
+      detail.setAttribute('role', 'group');
       detail.setAttribute('aria-label', `Detail for ${f.id}`);
-      detail.innerHTML = `<dl>
+      /* v5.3.4: the "Learn in AMASAMYA Academy" row was removed. The
+         Academy programme was retired on 2026-09-15 and the link at
+         amasamya.akhileshmalani.com/academy.html now 301-redirects to
+         the product home. Rather than replace the link with a
+         redirect target, the row is dropped entirely: the finding
+         already carries Element, Criterion, Computed, Required, and
+         How to Fix, which is what an engineer actually needs to fix
+         the defect. */
+      safeSetHtml(detail, `<dl>
         <dt>Element</dt><dd><code>${escHtml(f.element)}</code></dd>
         <dt>Criterion</dt><dd>${escHtml(f.criterion)}</dd>
         <dt>Computed</dt><dd><code>${escHtml(f.computed)}</code></dd>
         <dt>Required</dt><dd>${escHtml(f.required)}</dd>
         <dt>How to Fix</dt><dd>${escHtml(f.howToFix)}</dd>
-      </dl>`;
+      </dl>`);
 
       tdIss.appendChild(toggle); tdIss.appendChild(detail);
       [tdId, tdEng, tdVer, tdSev, tdIss].forEach(td => tr.appendChild(td));
@@ -971,7 +1071,8 @@
   /* Export */
   $('export-json').addEventListener('click', () => {
     downloadFile(JSON.stringify({
-      tool: 'AMASAMYA', version: '4.3.1', page: auditMeta.pageTitle,
+      tool: 'AMASAMYA', version: '5.2.0', page: auditMeta.pageTitle,
+      /* v5.2.0: bumped from 4.3.1. Version alignment with platform. */
       url: auditMeta.pageUrl, timestamp: auditMeta.timestamp,
       summary: { total: allFindings.length, fail: allFindings.filter(f=>f.verdict==='Fail').length,
         warning: allFindings.filter(f=>f.verdict==='Warning').length,
@@ -1019,6 +1120,28 @@
     announce('HTML report exported.');
   });
 
+  /* v5.3.2 Accessible PDF: build the same semantic HTML we ship for
+     the HTML export, inject an auto-print script, open in a new tab
+     via a blob URL. The user picks Save as PDF in the print dialog;
+     Chrome/Edge emit a tagged PDF preserving heading structure and
+     reading order. Works in both Chrome MV3 side panel and Firefox
+     sidebar. No third-party PDF library. */
+  if ($('export-pdf')) {
+    $('export-pdf').addEventListener('click', () => {
+      const html = generateHtmlReport();
+      const withPrint = html.replace('</body>',
+        '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});</script></body>');
+      const blob = new Blob([withPrint], {type: 'text/html'});
+      const url  = URL.createObjectURL(blob);
+      const opened = window.open(url, '_blank');
+      if (!opened && chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({url});
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      announce('Accessible report opened in a new tab. Print dialog will open shortly. Choose Save as PDF as the destination.');
+    });
+  }
+
   $('export-csv').addEventListener('click', () => {
     const headers = ['ID','Engine','Element','Criterion','Issue','Computed','Required','Verdict','Severity','How to Fix'];
     const rows    = filteredFindings.map(f =>
@@ -1041,6 +1164,109 @@
     downloadFile(lines.join('\n'), 'AMASAMYA-audit.txt', 'text/plain');
     announce('Text exported.');
   });
+
+  /* ── VPAT 2.5 / ACR Report Export ── */
+  if ($('export-vpat')) {
+    $('export-vpat').addEventListener('click', () => {
+      const vpatHtml = generateVpatReport();
+      downloadFile(vpatHtml, 'AMASAMYA-VPAT-ACR-report.html', 'text/html');
+      announce('VPAT 2.5 ACR compliance report exported.');
+    });
+  }
+
+  function generateVpatReport() {
+    const fails = allFindings.filter(f => f.verdict === 'Fail');
+
+    /* One bucket per success criterion. The previous version grouped
+       2.5.5 with 2.5.8 and 2.4.7 with 2.4.11, which mixed conformance
+       levels inside a single row (2.5.5 is AAA, 2.5.8 is AA) and made it
+       impossible to state a correct standards reference for either. */
+    const bySc = (sc, engines) => fails.filter(f =>
+      (f.criterion && f.criterion.includes(sc)) ||
+      (engines || []).some(e => f.engine === e));
+
+    const nonTextFails  = bySc('1.1.1',  ['Images', 'Label in Name']);
+    const contrastFails = bySc('1.4.3',  ['Colour Contrast']);
+    const focusVisFails = bySc('2.4.7',  ['Focus Visibility']);
+    const focusObsFails = bySc('2.4.11', []);
+    const targetAaFails = bySc('2.5.8',  ['Target Size']);
+    const targetAaaFails = bySc('2.5.5', ['Target Size AAA']);
+
+    const evalRow = (name, sc, level, gigw, is17802, failsList) => {
+      /* VPAT 2.5 retired 'Supports with Exceptions' in favour of
+         'Partially Supports'. Changing the heading without this would
+         claim 2.5 while emitting 2.4 terminology. */
+      const status = failsList.length === 0 ? 'Supports' : 'Partially Supports';
+      const statusClass = failsList.length === 0 ? 'color:#30d158;' : 'color:#ffb300;';
+      const remarks = failsList.length === 0 
+        ? 'Fully satisfied across evaluated DOM nodes.' 
+        : `${failsList.length} issue(s) detected. e.g., ${escHtml(failsList[0].issue || '')}`;
+      return `
+        <tr>
+          <td><strong>${sc} ${name}</strong><br><small style="color:#94a3b8;">GIGW 3.0: ${gigw} | IS 17802: ${is17802}</small></td>
+          <td>${level}</td>
+          <td style="${statusClass} font-weight:bold;">${status}</td>
+          <td>${remarks}</td>
+        </tr>
+      `;
+    };
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AMASAMYA VPAT 2.5 / ACR Report - ${escHtml(auditMeta.pageTitle || 'Audit')}</title>
+  <style>
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0b0f19; color: #f8fafc; padding: 24px; line-height: 1.6; }
+    h1 { color: #00e5ff; border-bottom: 2px solid #2c3246; padding-bottom: 8px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 14px; }
+    th, td { border: 1px solid #2c3246; padding: 10px 12px; text-align: left; vertical-align: top; }
+    th { background: #1a2234; color: #00e5ff; }
+    tr:nth-child(even) { background: #111827; }
+  </style>
+</head>
+<body>
+  <h1>AMASAMYA VPAT 2.5 / ACR Accessibility Conformance Report</h1>
+  <p><strong>Page Title:</strong> ${escHtml(auditMeta.pageTitle || '')}</p>
+  <p><strong>URL:</strong> <code>${escHtml(auditMeta.pageUrl || '')}</code></p>
+  <p><strong>Date:</strong> ${escHtml(auditMeta.timestamp || '')}</p>
+  <p><strong>Standards Covered:</strong> WCAG 2.2 (W3C), GIGW 3.0 (Guidelines for Indian Government Websites and Apps, NIC / MeitY), IS 17802 Part 1:2021 (Bureau of Indian Standards)</p>
+  
+  <h2>Compliance Matrix</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criteria</th>
+        <th>Level</th>
+        <th>Conformance Status</th>
+        <th>Remarks & Findings</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${evalRow('Non-text Content', '1.1.1', 'A', 'Covered by the WCAG 2.1 AA baseline', 'Part 1, clause 9.1.1.1', nonTextFails)}
+      ${evalRow('Contrast (Minimum)', '1.4.3', 'AA', 'Covered by the WCAG 2.1 AA baseline', 'Part 1, clause 9.1.4.3', contrastFails)}
+      ${evalRow('Focus Visible', '2.4.7', 'AA', 'Covered by the WCAG 2.1 AA baseline', 'Part 1, clause 9.2.4.7', focusVisFails)}
+      ${evalRow('Focus Not Obscured (Minimum)', '2.4.11', 'AA', 'Not covered: baseline is WCAG 2.1', 'Not covered: adopts EN 301 549 V3.2.1', focusObsFails)}
+      ${evalRow('Target Size (Minimum)', '2.5.8', 'AA', 'Not covered: baseline is WCAG 2.1', 'Not covered: adopts EN 301 549 V3.2.1', targetAaFails)}
+      ${evalRow('Target Size (Enhanced)', '2.5.5', 'AAA', 'Not covered: baseline is WCAG 2.1 Level AA', 'Not covered: clause 9 covers Levels A and AA only', targetAaaFails)}
+    </tbody>
+  </table>
+
+  <h2>Note on the Indian standards columns</h2>
+  <p>GIGW 3.0 sets its accessibility baseline at WCAG 2.1 Level AA as a whole
+  and does not restate individual success criteria under its own numbering, so
+  criteria present in WCAG 2.1 are shown as covered by that baseline rather
+  than by a clause number.</p>
+  <p>IS 17802 Part 1:2021 adopts the EN 301 549 V3.2.1 structure, in which
+  clauses 9.1 to 9.4 restate the WCAG 2.1 Level A and AA success criteria with
+  a &quot;9.&quot; prefix. Criteria introduced in WCAG 2.2, and criteria at
+  Level AAA, therefore have no counterpart clause.</p>
+  <p><strong>&quot;Not covered&quot; describes the standard, not this page.</strong>
+  It means the Indian instrument does not yet require that criterion. The
+  conformance status column still reports what was measured against WCAG 2.2.</p>
+</body>
+</html>`;
+  }
 
   /* ── SARIF 2.1.0 Export ── */
   $('export-sarif').addEventListener('click', () => {
@@ -1098,8 +1324,8 @@
         tool: {
           driver: {
             name: 'AMASAMYA',
-            version: '4.3.1',
-            informationUri: 'https://amasamya.akhileshmalani.com',
+            version: '5.2.0',
+            informationUri: 'https://platform.amasamya.com',
             rules
           }
         },
@@ -1215,10 +1441,10 @@
        check mark". CSS .reg-new and .reg-fixed still colour-code
        sighted users via the class names. */
     const sameCount = allFindings.filter(f => f.verdict === 'Fail').length - newCount;
-    banner.innerHTML =
+    safeSetHtml(banner,
       `<span class="reg-new">New: ${newCount} failure${newCount !== 1 ? 's' : ''}</span> &nbsp;` +
       `<span class="reg-fixed">Fixed: ${fixedCount}</span> &nbsp;` +
-      `<span class="reg-same">Unchanged: ${sameCount}</span>`;
+      `<span class="reg-same">Unchanged: ${sameCount}</span>`);
 
     // Colour rows - wait for renderFindings to complete via setTimeout(0)
     setTimeout(() => {
@@ -1355,7 +1581,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
 <div style="overflow-x:auto;"><table aria-label="Findings">
 <thead><tr><th>ID</th><th>Engine</th><th>Element</th><th>Criterion</th><th>Severity</th><th>Verdict</th><th>Detail</th></tr></thead>
 <tbody>${rows}</tbody></table></div></main>
-<footer>Generated by AMASAMYA v4.3.1 - AMASAMYA.akhileshmalani.com - Akhilesh Malani</footer>
+<footer>Generated by AMASAMYA v5.2.0 - AMASAMYA.akhileshmalani.com - Akhilesh Malani</footer>
 </body></html>`;
   }
 
@@ -1382,7 +1608,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
     $('fn-progress-fill').style.width = '0%';
     $('fn-progress-bar').setAttribute('aria-valuenow', '0');
     $('fn-progress-label').textContent = 'Injecting focus narrator…';
-    $('fn-results-body').innerHTML = '';
+    $('fn-results-body').replaceChildren();
     announce('Focus Indicator Narrator started. Auditing focus states on the active page.');
   }
 
@@ -1449,7 +1675,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
     const verdictClass = verdict === 'PASS' ? 'verdict-pass' : verdict === 'FAIL' ? 'verdict-fail' : 'verdict-warn';
     const scToText = v => v === true ? 'Pass' : v === false ? 'Fail' : 'Unknown';
 
-    tr.innerHTML = `
+    safeSetHtml(tr, `
       <td>${rowNum}</td>
       <td><code>${escHtml(el.selector)}</code></td>
       <td>${escHtml(el.label || el.tag)}</td>
@@ -1458,7 +1684,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       <td class="${passes247 === true ? 'verdict-pass' : passes247 === false ? 'verdict-fail' : ''}">${scToText(passes247)}</td>
       <td class="${passes2411 === true ? 'verdict-pass' : passes2411 === false ? 'verdict-fail' : ''}">${scToText(passes2411)}</td>
       <td>${escHtml(description)}</td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 
@@ -1515,7 +1741,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
     $('vla-progress-fill').style.width = '0%';
     $('vla-progress-bar').setAttribute('aria-valuenow', '0');
     $('vla-progress-label').textContent = 'Attaching debugger…';
-    $('vla-breakpoints-container').innerHTML = '';
+    $('vla-breakpoints-container').replaceChildren();
     announce('Visual Layout Audit started. Checking 4 viewport breakpoints.');
   }
 
@@ -1572,7 +1798,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
         <td>${escHtml(iss.wcag || '')}</td>
       </tr>`).join('');
 
-    card.innerHTML = `
+    safeSetHtml(card, `
       <h4 class="vla-bp-label">${escHtml(bp.label)}
         <span class="vla-issue-count ${hasIssues ? 'has-issues' : 'no-issues'}">
           ${hasIssues ? issues.length + ' issue' + (issues.length !== 1 ? 's' : '') : 'No issues'}
@@ -1587,18 +1813,14 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
         </details>` : ''}
       ${hasIssues ? `
         <div style="overflow-x:auto;margin-top:10px;">
-          <table class="findings-table" aria-label="Layout issues at ${escHtml(bp.label)}">
-            <thead><tr>
-              <th scope="col">Severity</th>
-              <th scope="col">Type</th>
-              <th scope="col">Location</th>
-              <th scope="col">Description</th>
-              <th scope="col">WCAG</th>
-            </tr></thead>
+          <table class="vla-issues-table" aria-label="Visual layout issues at ${escHtml(bp.label)}">
+            <thead>
+              <tr><th>Severity</th><th>Type</th><th>Location</th><th>Description</th><th>WCAG</th></tr>
+            </thead>
             <tbody>${issueRows}</tbody>
           </table>
         </div>` : ''}
-    `;
+    `);
     container.appendChild(card);
   }
 
@@ -1640,7 +1862,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
   /* ── Clear ── */
   $('scw-clear-btn').addEventListener('click', () => {
     scwEvents = [];
-    $('scw-results-body').innerHTML = '';
+    if ($('scw-results-body')) $('scw-results-body').replaceChildren();
     $('scw-event-count').textContent = '0';
     scwUpdateSummary();
     $('scw-results-wrap').hidden = true;
@@ -1673,7 +1895,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
     $('scw-start-btn').disabled = true;
     $('scw-stop-btn').disabled  = false;
     $('scw-clear-btn').disabled = false;
-    $('scw-results-body').innerHTML = '';
+    if ($('scw-results-body')) $('scw-results-body').replaceChildren();
     $('scw-event-count').textContent = '0';
     scwUpdateSummary();
     $('scw-results-wrap').hidden = true;
@@ -1732,7 +1954,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       ev.verdict === 'Warning' ? 'verdict-warning'  :
                                   'verdict-info';
 
-    tr.innerHTML = `
+    safeSetHtml(tr, `
       <td>${escHtml(String(ev.id))}</td>
       <td>${escHtml(ev.time)}</td>
       <td class="${verdictClass}">${escHtml(ev.verdict)}</td>
@@ -1740,7 +1962,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       <td><code>${escHtml(ev.selector)}</code></td>
       <td>${escHtml(ev.wcag)}</td>
       <td>${escHtml(ev.description)}</td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 
@@ -1818,7 +2040,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
   function crawlResetSummary() {
     crawlResults = [];
     if ($('crawl-results-wrap')) $('crawl-results-wrap').hidden = true;
-    if ($('crawl-results-body')) $('crawl-results-body').innerHTML = '';
+    if ($('crawl-results-body')) $('crawl-results-body').replaceChildren();
     if ($('crawl-pages-completed')) $('crawl-pages-completed').textContent = '0';
     if ($('crawl-pages-total'))     $('crawl-pages-total').textContent     = '0';
     ['audited', 'auth', 'timeout', 'error'].forEach(k => {
@@ -1860,7 +2082,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       announce('Cancelling crawl.');
       try {
         chrome.runtime.sendMessage({ type: 'site-crawl-cancel' }).catch(() => {});
-      } catch (_) {}
+      } catch (_) { /* best-effort: ignore */ }
     });
   }
 
@@ -2034,12 +2256,12 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       `Row ${oneBased}. ${rec.url}. ${statusSent}. ` +
       (rec.status === 'audited' ? `${findings} finding${findings === 1 ? '' : 's'}. ` : '') +
       `${seconds} seconds.`);
-    tr.innerHTML = `
+    safeSetHtml(tr, `
       <td>${escHtml(String(oneBased))}</td>
       <td><code>${escHtml(rec.url)}</code></td>
       <td class="${verdictClass}">${escHtml(statusLabel)}</td>
       <td>${escHtml(seconds)} s</td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 
@@ -2065,7 +2287,7 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
       }
       const payload = {
         tool:    'AMASAMYA',
-        version: '4.3.1',
+        version: '5.2.0',
         kind:    'site-crawl-report',
         taken:   new Date().toISOString(),
         results: crawlResults
@@ -2080,9 +2302,216 @@ footer{background:#f0f5fa;padding:16px 32px;font-size:.8rem;color:#555;border-to
      a branch for site-crawl-ui. */
   chrome.runtime.onMessage.addListener((message) => {
     if (message && message.type === 'site-crawl-ui') {
-      try { handleCrawlUi(message); } catch (_) {}
+      try { handleCrawlUi(message); } catch (_) { /* best-effort: ignore */ }
     }
     return false;
   });
+
+  /* ================================================================
+     IN-PANEL KEYBOARD SHORTCUTS (v5.5.0, stability pass)
+     ----------------------------------------------------------------
+     Six Alt+<letter> shortcuts that fire anywhere inside the panel.
+     Goal: a blind user can walk failures, hear the summary, and
+     cycle the Severity filter without ever leaving focus-mode or
+     reaching for the NVDA companion add-on.
+
+       Alt+N : next failure (Critical or Serious)
+       Alt+P : previous failure
+       Alt+S : focus the first Summary card (Failures)
+       Alt+T : focus the first row of the findings Table (or current
+               row's toggle if focus is already in the table)
+       Alt+U : speak the audit summary via the polite live region
+       Alt+F : cycle Severity filter all -> Critical -> Serious -> all
+       Alt+/ : speak the shortcut list via the polite live region
+               (also fires on Shift+? for keyboards that need Shift
+               to produce "?")
+
+     Design notes:
+     - Alt+<letter> passes through NVDA focus mode and does not
+       collide with Chrome's menu mnemonics inside the side-panel
+       document.
+     - All feedback goes through announce() so NVDA fans text out
+       to Braille in the same call. Each utterance is short enough
+       to fit a 40-cell display without hunting.
+     - Shortcuts are inert when the confirm dialog is open, when
+       focus is on an editable control (so you can type "n" inside
+       the filter dropdown without jumping rows), or when the WCAG
+       Audit tabpanel is not visible.
+     - Rows do not take focus directly; the focusable element
+       inside each row is .finding-toggle (the disclosure button).
+       Focusing it also sets the natural tab-stop for Shift+Tab
+       navigation back out of the table.
+  ================================================================ */
+  (function initPanelShortcuts() {
+    var FAIL_SEVS = ['Critical', 'Serious'];
+    var SEV_CYCLE = ['all', 'Critical', 'Serious'];
+
+    function wcagPanelVisible() {
+      var p = document.getElementById('ppanel-wcag');
+      return !!(p && !p.hidden);
+    }
+
+    function targetIsEditable(t) {
+      if (!t || !t.tagName) return false;
+      var tag = t.tagName.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (t.isContentEditable) return true;
+      return false;
+    }
+
+    function failureRows() {
+      var all = Array.prototype.slice.call(
+        document.querySelectorAll('#findings-body tr[data-finding-id]'));
+      return all.filter(function (tr) {
+        /* Severity column is cell index 3 when the Change column is
+           hidden (default), index 4 when a diff is active. Reading
+           the Severity cell by class is more robust than counting. */
+        var cell = tr.querySelector('.severity-critical, .severity-serious');
+        return !!cell;
+      });
+    }
+
+    function currentFailureIndex(rows) {
+      var active = document.activeElement;
+      if (!active) return -1;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i] === active || rows[i].contains(active)) return i;
+      }
+      return -1;
+    }
+
+    function focusRow(tr) {
+      if (!tr) return;
+      var btn = tr.querySelector('.finding-toggle');
+      if (btn) { try { btn.focus(); } catch (_) { /* best-effort: ignore */ } return; }
+      try { tr.scrollIntoView({ block: 'nearest' }); } catch (_) { /* best-effort: ignore */ }
+    }
+
+    function rowBrief(tr) {
+      /* The aria-label on the row already carries the full brief
+         ("AMASAMYA-0094. Colour Contrast. Fail. Serious. Affects 37
+         elements on this page..."). Prefer it over reconstructing. */
+      var label = tr.getAttribute('aria-label');
+      if (label) return label;
+      var btn = tr.querySelector('.finding-toggle');
+      return btn ? btn.textContent.trim() : 'Finding row.';
+    }
+
+    function walkFailure(direction) {
+      var rows = failureRows();
+      if (!rows.length) {
+        announce('No Critical or Serious failures in this audit. Press Alt plus U to hear the summary.');
+        return;
+      }
+      var cur = currentFailureIndex(rows);
+      var next;
+      if (direction > 0) {
+        next = (cur < 0 || cur >= rows.length - 1) ? 0 : cur + 1;
+      } else {
+        next = (cur <= 0) ? rows.length - 1 : cur - 1;
+      }
+      focusRow(rows[next]);
+      announce('Failure ' + (next + 1) + ' of ' + rows.length + '. ' + rowBrief(rows[next]));
+    }
+
+    function focusSummary() {
+      var first = document.getElementById('card-fail');
+      if (!first) {
+        announce('Summary not available. Run an audit first with Alt plus Shift plus 1.');
+        return;
+      }
+      try { first.focus(); } catch (_) { /* best-effort: ignore */ }
+      /* NVDA will announce the card itself via its aria-label; no
+         extra announce() is needed. */
+    }
+
+    function focusTable() {
+      var rows = Array.prototype.slice.call(
+        document.querySelectorAll('#findings-body tr[data-finding-id]'));
+      if (!rows.length) {
+        announce('No findings in the table. Run an audit first with Alt plus Shift plus 1.');
+        return;
+      }
+      /* If focus is already in the table, keep the current row; else
+         jump to the first row. */
+      var active = document.activeElement;
+      var inTable = active && rows.some(function (r) { return r.contains(active); });
+      focusRow(inTable ? rows[rows.indexOf(rows.find(function (r) { return r.contains(active); }))] : rows[0]);
+    }
+
+    function readTextOrDash(id) {
+      var el = document.getElementById(id);
+      var v = el ? (el.textContent || '').trim() : '';
+      return v && v !== '-' ? v : '0';
+    }
+
+    function speakSummary() {
+      var fail  = readTextOrDash('count-fail');
+      var warn  = readTextOrDash('count-warn');
+      var pass  = readTextOrDash('count-pass');
+      var info  = readTextOrDash('count-info');
+      var total = readTextOrDash('count-total');
+      if (total === '0') {
+        announce('No audit has run yet. Press Alt plus Shift plus 1 on any page to start.');
+        return;
+      }
+      var crit = readTextOrDash('sev-critical');
+      var ser  = readTextOrDash('sev-serious');
+      var mod  = readTextOrDash('sev-moderate');
+      var min  = readTextOrDash('sev-minor');
+      announce(
+        fail + ' failures, ' + warn + ' warnings, ' + pass + ' passes, ' + info + ' info. ' +
+        'Severity: ' + crit + ' Critical, ' + ser + ' Serious, ' + mod + ' Moderate, ' + min + ' Minor. ' +
+        'Total ' + total + '.');
+    }
+
+    function cycleSeverityFilter() {
+      var sel = document.getElementById('filter-severity');
+      if (!sel) return;
+      var cur = sel.value || 'all';
+      var i = SEV_CYCLE.indexOf(cur);
+      var next = SEV_CYCLE[(i < 0 ? -1 : i) + 1 >= SEV_CYCLE.length ? 0 : (i < 0 ? 0 : i + 1)];
+      sel.value = next;
+      /* Dispatch change so the existing filter wiring applies it. */
+      try { sel.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) { /* best-effort: ignore */ }
+      /* Resulting row count comes from the Findings heading count span
+         after the filter rebuild. The rebuild is synchronous today
+         (renderFindings runs in the same tick), so this read is safe. */
+      var cEl = document.getElementById('findings-count');
+      var cStr = cEl ? (cEl.textContent || '').trim() : '';
+      var label = (next === 'all') ? 'all severities' : (next + ' only');
+      announce('Severity filter: ' + label + '. ' + (cStr || 'count unavailable') + '.');
+    }
+
+    function speakShortcutHelp() {
+      announce(
+        'AMASAMYA shortcuts. Alt plus N for next failure. Alt plus P for previous failure. ' +
+        'Alt plus S to jump to the summary. Alt plus T to jump to the findings table. ' +
+        'Alt plus U to hear the summary. Alt plus F to cycle the severity filter. ' +
+        'Alt plus slash for this help.');
+    }
+
+    document.addEventListener('keydown', function (e) {
+      if (!e.altKey) return;
+      if (e.ctrlKey || e.metaKey) return;
+      if (!wcagPanelVisible()) return;
+      if (targetIsEditable(e.target)) return;
+
+      var k = (e.key || '').toLowerCase();
+      var handler = null;
+      if      (k === 'n') handler = function () { walkFailure(+1); };
+      else if (k === 'p') handler = function () { walkFailure(-1); };
+      else if (k === 's') handler = focusSummary;
+      else if (k === 't') handler = focusTable;
+      else if (k === 'u') handler = speakSummary;
+      else if (k === 'f') handler = cycleSeverityFilter;
+      else if (k === '/' || k === '?') handler = speakShortcutHelp;
+      if (!handler) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      try { handler(); } catch (err) { /* never let a shortcut crash the panel */ }
+    }, true);
+  })();
 
 })();

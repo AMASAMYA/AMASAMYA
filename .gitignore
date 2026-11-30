@@ -12,7 +12,7 @@ Thumbs.db
 # Node (none expected in this repo, but defensive)
 node_modules/
 
-# Secrets — never commit a real key file
+# Secrets: never commit a real key file
 *.env
 *.key
 *.pem

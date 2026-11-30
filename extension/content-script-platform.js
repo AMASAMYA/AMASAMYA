@@ -1,7 +1,7 @@
 /**
  * AMASAMYA Extension - Platform Bridge Content Script
  *
- * Runs on the AMASAMYA Platform page (https://amasamya.akhileshmalani.com).
+ * Runs on the AMASAMYA Platform page (https://platform.amasamya.com).
  *
  * Purpose:
  *   The background service worker cannot directly call functions on a web
@@ -23,6 +23,17 @@
  */
 chrome.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== 'string') return;
+
+  /* v5.2: background pushes unsynced scheduledRuns for the platform
+     to write to Firestore. Forward as a window message. */
+  if (message.type === 'AMASAMYA_scheduled_runs_flush') {
+    window.postMessage({
+      type: 'AMASAMYA_extension_runs_flush',
+      runs: Array.isArray(message.runs) ? message.runs : []
+    }, location.origin);
+    return;
+  }
+
   /* Standard single-page audit results from the WCAG engine. */
   if (message.type === 'AMASAMYA_platform_results') {
     window.postMessage({
@@ -54,3 +65,70 @@ chrome.runtime.onMessage.addListener((message) => {
     return;
   }
 });
+
+/*
+ * v5.2 Scheduled Crawls: reverse direction (platform -> background).
+ * The Schedules panel writes to Firestore for cross-device sync
+ * AND posts a window message here so the background service worker
+ * can register chrome.alarms and hold a local schedule mirror in
+ * chrome.storage.local. We treat platform postMessage as untrusted
+ * input from a page context and validate shape before forwarding.
+ */
+window.addEventListener('message', function (event) {
+  if (event.source !== window) return;
+  if (event.origin !== location.origin) return;
+  var m = event.data;
+  if (!m || typeof m.type !== 'string') return;
+
+  if (m.type === 'AMASAMYA_platform_schedule_sync') {
+    /* Full replace: platform sends the entire current schedule set
+       for the signed-in user. Background diffs against its local
+       mirror and re-registers alarms. */
+    if (!Array.isArray(m.schedules)) return;
+    chrome.runtime.sendMessage({
+      type: 'AMASAMYA_schedules_sync',
+      schedules: m.schedules
+    }, function () { void chrome.runtime.lastError; });
+    return;
+  }
+
+  if (m.type === 'AMASAMYA_platform_schedule_delete') {
+    if (typeof m.scheduleId !== 'string') return;
+    chrome.runtime.sendMessage({
+      type: 'AMASAMYA_schedule_delete',
+      scheduleId: m.scheduleId
+    }, function () { void chrome.runtime.lastError; });
+    return;
+  }
+
+  if (m.type === 'AMASAMYA_platform_extension_ping') {
+    /* Platform asks: "are you installed?" We answer via a DOM
+       attribute the platform's own JS can poll for. */
+    document.documentElement.setAttribute('data-amasamya-extension', 'installed');
+    return;
+  }
+
+  if (m.type === 'AMASAMYA_platform_request_runs_flush') {
+    /* Platform panel just loaded and wants us to drain any unsynced
+       scheduledRuns from the background's chrome.storage.local mirror. */
+    chrome.runtime.sendMessage({
+      type: 'AMASAMYA_platform_request_runs_flush'
+    }, function () { void chrome.runtime.lastError; });
+    return;
+  }
+
+  if (m.type === 'AMASAMYA_platform_runs_synced') {
+    /* Platform confirms the listed runIds are now in Firestore.
+       Forward so background can mark them synced. */
+    if (!Array.isArray(m.runIds)) return;
+    chrome.runtime.sendMessage({
+      type: 'AMASAMYA_platform_runs_synced',
+      runIds: m.runIds
+    }, function () { void chrome.runtime.lastError; });
+    return;
+  }
+});
+
+/* Announce presence immediately on inject so the Schedules panel's
+   checkExtensionPresence() sees us within its 800ms window. */
+document.documentElement.setAttribute('data-amasamya-extension', 'installed');

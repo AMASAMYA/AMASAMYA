@@ -325,7 +325,7 @@
       window.__AMASAMYA_watchdog_active = false;
       try {
         chrome.runtime.sendMessage({ type: 'state-watchdog-stopped' });
-      } catch (_) {}
+      } catch (_) { /* best-effort: ignore */ }
     }
   });
 
@@ -339,6 +339,6 @@
       url:   location.href,
       title: document.title
     });
-  } catch (_) {}
+  } catch (_) { /* best-effort: ignore */ }
 
 })();

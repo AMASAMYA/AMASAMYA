@@ -8,7 +8,7 @@ In rough order of how useful they are:
 
 1. **Bug reports against real sites.** Run the extension on any page, find a finding that looks wrong (false positive, false negative, or unclear remediation hint), and open an issue. These are the highest-signal reports.
 2. **Accessibility issues with AMASAMYA itself.** If the side panel, the audit reports, or the export formats fail with any screen reader, keyboard-only navigation, voice control, or other assistive technology, open an issue. These take priority.
-3. **WCAG criterion coverage gaps.** AMASAMYA covers 17 engines. There are real WCAG 2.2 criteria not yet automated - feature requests for specific criteria are welcome, especially with example pages where the criterion fails.
+3. **WCAG criterion coverage gaps.** AMASAMYA has 25 audit engines. There are real WCAG 2.2 criteria not yet automated - feature requests for specific criteria are welcome, especially with example pages where the criterion fails.
 4. **Pull requests for engine improvements.** Small, focused, with one logical change per PR. Include a one-paragraph rationale referring to the WCAG criterion you are addressing.
 5. **Documentation and translation.** README, code comments, in-tool help text. Translation of the audit messages is particularly welcome - AMASAMYA is currently English-only.
 
@@ -16,7 +16,7 @@ In rough order of how useful they are:
 
 - Visual redesigns of the side panel without an accompanying accessibility rationale.
 - Engine additions that overlap heavily with axe-core's existing rules (the goal is to complement axe-core, not duplicate it).
-- New Vision AI integrations beyond OpenAI and Anthropic. Adding providers is fine in principle, but each new provider increases the privacy-policy surface area and needs proper documentation.
+- New Vision AI services beyond Anthropic, OpenAI, and Google Gemini. Adding providers is fine in principle, but each new provider increases the privacy-policy surface area and needs proper documentation.
 
 ## Filing an issue
 

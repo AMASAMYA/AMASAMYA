@@ -100,7 +100,7 @@
     await new Promise(r => setTimeout(r, 120));
 
     /* Apply keyboard focus */
-    try { el.focus({ preventScroll: true }); } catch (_) {}
+    try { el.focus({ preventScroll: true }); } catch (_) { /* best-effort: ignore */ }
 
     /* Another brief pause - let the focus ring render */
     await new Promise(r => setTimeout(r, 100));
@@ -149,7 +149,7 @@
     if (originalFocus && typeof originalFocus.focus === 'function') {
       originalFocus.focus();
     }
-  } catch (_) {}
+  } catch (_) { /* best-effort: ignore */ }
 
   /* Notify background + panel: all done */
   chrome.runtime.sendMessage({ type: 'focus-narrator-complete' });

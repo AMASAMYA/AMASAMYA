@@ -10,7 +10,7 @@
 
 'use strict';
 
-const PLATFORM_URL = 'https://amasamya.akhileshmalani.com';
+const PLATFORM_URL = 'https://platform.amasamya.com';
 
 /* v4.3.1 (2026-07-08): the SITE_CRAWL_ENABLED feature flag lived here
    as a dead constant since v4.2.0 shipped Site Crawl. Removed to make
@@ -34,7 +34,11 @@ try {
          audit; the diff engine is called from the side panel when a
          previous audit exists for the current URL. */
       'engines/audit-history.js',
-      'engines/audit-diff.js'
+      'engines/audit-diff.js',
+      /* v5.2: Scheduled Crawls summary + webhook payload helpers.
+         Pure functions, unit-tested via
+         tests/scheduled-crawls-summary.spec.js. */
+      'engines/scheduled-summary.js'
     );
   }
 } catch (e) {
@@ -89,7 +93,7 @@ async function persistAuditToHistory(message) {
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
-  try { await chrome.sidePanel.open({ windowId: tab.windowId }); } catch (_) {}
+  try { await chrome.sidePanel.open({ windowId: tab.windowId }); } catch (_) { /* best-effort: ignore */ }
   const reason = restrictedUrlReason(tab && tab.url);
   if (reason) {
     /* Surface the reason to the side panel so a screen-reader
@@ -102,7 +106,11 @@ chrome.action.onClicked.addListener(async (tab) => {
     return;
   }
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content-script.js'] });
+    /* v5.4.0: Interaction Sweep runs alongside the static engines.
+       Order matters: engines/interaction-sweep.js exposes
+       self.AMASAMYAInteractionSweep and must load before
+       content-script.js references it in the engines array. */
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['engines/interaction-sweep.js', 'content-script.js'] });
   } catch (err) {
     console.error('AMASAMYA injection error:', err);
     const msg = { type: 'audit-error', error: 'AMASAMYA could not run on this tab: ' + err.message };
@@ -178,7 +186,12 @@ async function sendCrawlPageToPlatform(record) {
   }
 }
 
-async function startSiteCrawl(input) {
+async function startSiteCrawl(input, hooks) {
+  /* v5.2: hooks is an optional { onPageComplete(rec), onComplete(summary) }.
+     Used by the Scheduled Crawls background flow to observe the crawl
+     in-process (chrome.runtime.sendMessage does not deliver to the
+     sender's own context, so the side-panel event stream cannot be
+     replayed here without hooks). */
   if (__crawlCurrent) {
     broadcastCrawlUi({ phase: 'error', message: 'A crawl is already running.' });
     return;
@@ -270,6 +283,10 @@ async function startSiteCrawl(input) {
       if (rec.status === 'audited' && Array.isArray(rec.findings) && rec.findings.length > 0) {
         await sendCrawlPageToPlatform(rec);
       }
+      if (hooks && typeof hooks.onPageComplete === 'function') {
+        try { await hooks.onPageComplete(rec); }
+        catch (e) { console.warn('[startSiteCrawl] onPageComplete hook threw', e); }
+      }
     })
     .on('complete',     (summary) => {
       broadcastCrawlUi({ phase: 'complete', summary: summary });
@@ -279,6 +296,10 @@ async function startSiteCrawl(input) {
       waiters.clear();
       ownedTabs.clear();
       __crawlCurrent = null;
+      if (hooks && typeof hooks.onComplete === 'function') {
+        try { hooks.onComplete(summary); }
+        catch (e) { console.warn('[startSiteCrawl] onComplete hook threw', e); }
+      }
     });
 
   broadcastCrawlUi({ phase: 'queued', total: urls.length });
@@ -532,7 +553,8 @@ async function startFocusNarrator() {
     /* Guard against running on the AMASAMYA platform itself or the side-panel
        extension page - common mistake when users have the AMASAMYA tab focused
        and the bank/audit-target tab in the background. */
-    if (tab.url.startsWith('https://amasamya.akhileshmalani.com') ||
+    if (tab.url.startsWith('https://platform.amasamya.com') ||
+        tab.url.startsWith('https://amasamya.akhileshmalani.com') ||
         tab.url.startsWith('http://localhost:3000/amasamya')) {
       chrome.runtime.sendMessage({
         type: 'focus-narrator-ui',
@@ -773,7 +795,7 @@ function parseLLMJson(text) {
     if (first !== -1 && last > first) {
       return JSON.parse(text.substring(first, last + 1));
     }
-  } catch (_) {}
+  } catch (_) { /* best-effort: ignore */ }
   return { hasIndicator: null, description: text.slice(0, 300), raw: true };
 }
 
@@ -811,7 +833,8 @@ async function startVisualLayoutAudit() {
       notifyPanelError('Cannot audit browser internal pages.'); return;
     }
     /* Same cross-tab guard as Focus Narrator. */
-    if (tab.url.startsWith('https://amasamya.akhileshmalani.com') ||
+    if (tab.url.startsWith('https://platform.amasamya.com') ||
+        tab.url.startsWith('https://amasamya.akhileshmalani.com') ||
         tab.url.startsWith('http://localhost:3000/amasamya')) {
       chrome.runtime.sendMessage({
         type: 'visual-layout-ui',
@@ -907,7 +930,7 @@ async function startVisualLayoutAudit() {
 
   } catch (err) {
     if (tab) {
-      try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) {}
+      try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) { /* best-effort: ignore */ }
     }
     notifyPanelError('Visual Layout Audit error: ' + err.message);
   }
@@ -1179,7 +1202,7 @@ async function captureAnnotatedScreenshot(findings) {
     };
 
   } catch (err) {
-    if (tab) { try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) {} }
+    if (tab) { try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) { /* best-effort: ignore */ } }
     chrome.runtime.sendMessage({
       type: 'annotated-screenshot-error',
       message: err.message || String(err)
@@ -1249,3 +1272,433 @@ function delay(ms) {
 function notifyPanelError(msg) {
   chrome.runtime.sendMessage({ type: 'focus-narrator-ui', phase: 'error', message: msg }).catch(() => {});
 }
+
+/* ═══════════════════════════════════════════════════════════
+   v5.2 Scheduled Crawls - background module
+   Pairs with:
+   - amasamya/index.html Schedules panel (source of truth in Firestore)
+   - content-script-platform.js AMASAMYA_platform_schedule_sync msg
+   Extension mirrors the schedule set into chrome.storage.local and
+   registers chrome.alarms per schedule. On alarm fire, we invoke
+   startSiteCrawl(), monitor its broadcastCrawlUi phase stream,
+   compute the per-run summary, POST to the configured webhook,
+   and persist the run record in chrome.storage.local.
+
+   Runs history stays local for MVP. Next iteration flushes it to
+   Firestore via the platform bridge when a platform tab is open.
+═══════════════════════════════════════════════════════════ */
+(function () {
+  'use strict';
+
+  const SCHED_STORAGE_KEY = 'amasamya_schedules_v52';
+  const RUNS_STORAGE_KEY  = 'amasamya_scheduled_runs_v52';
+  const ALARM_PREFIX      = 'amasamya-sched:';
+  const MAX_RUNS_STORED   = 100;
+
+  /* ── Storage helpers ── */
+  async function loadSchedules() {
+    const store = await chrome.storage.local.get([SCHED_STORAGE_KEY]);
+    return Array.isArray(store[SCHED_STORAGE_KEY]) ? store[SCHED_STORAGE_KEY] : [];
+  }
+  async function saveSchedules(list) {
+    await chrome.storage.local.set({ [SCHED_STORAGE_KEY]: list });
+  }
+  function makeRunId() {
+    /* crypto.randomUUID is available in service workers on Chrome 92+.
+       Falls back to timestamp+random for hypothetical older envs. */
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return 'run_' + crypto.randomUUID();
+      }
+    } catch (_) { /* fall through */ }
+    return 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+  }
+  async function appendRun(summary) {
+    if (!summary.runId) summary.runId = makeRunId();
+    summary.syncedAt = null;   /* filled after Firestore accepts the doc */
+    const store = await chrome.storage.local.get([RUNS_STORAGE_KEY]);
+    const runs = Array.isArray(store[RUNS_STORAGE_KEY]) ? store[RUNS_STORAGE_KEY] : [];
+    runs.unshift(summary);
+    /* Ring-buffer at MAX_RUNS_STORED to bound storage usage. */
+    if (runs.length > MAX_RUNS_STORED) runs.length = MAX_RUNS_STORED;
+    await chrome.storage.local.set({ [RUNS_STORAGE_KEY]: runs });
+    /* Best-effort push to any open platform tab. If no tab is open,
+       the run stays local and the platform will drain on next visit. */
+    pushUnsyncedRunsToPlatform().catch(() => {});
+  }
+  async function markRunsSynced(runIds) {
+    if (!Array.isArray(runIds) || runIds.length === 0) return;
+    const store = await chrome.storage.local.get([RUNS_STORAGE_KEY]);
+    const runs = Array.isArray(store[RUNS_STORAGE_KEY]) ? store[RUNS_STORAGE_KEY] : [];
+    const set = new Set(runIds);
+    const now = Date.now();
+    for (const r of runs) if (r && set.has(r.runId)) r.syncedAt = now;
+    await chrome.storage.local.set({ [RUNS_STORAGE_KEY]: runs });
+  }
+  async function pushUnsyncedRunsToPlatform() {
+    const store = await chrome.storage.local.get([RUNS_STORAGE_KEY]);
+    const runs = Array.isArray(store[RUNS_STORAGE_KEY]) ? store[RUNS_STORAGE_KEY] : [];
+    const unsynced = runs.filter(r => r && !r.syncedAt);
+    if (unsynced.length === 0) return;
+    /* PLATFORM_URL is defined elsewhere in background.js; matches
+       https://platform.amasamya.com. */
+    let tabs = [];
+    try {
+      tabs = await chrome.tabs.query({ url: PLATFORM_URL + '/*' });
+    } catch (_) { return; }
+    if (!tabs || tabs.length === 0) return;
+    for (const tab of tabs) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, {
+          type: 'AMASAMYA_scheduled_runs_flush',
+          runs: unsynced
+        });
+      } catch (_) { /* content script may not be injected yet */ }
+    }
+  }
+
+  /* ── Alarm registration ──
+     Each schedule gets one alarm with periodInMinutes based on
+     frequency. Initial delay is set so the first firing lands on
+     the user's chosen HH:MM local time. */
+  function nextFireDelayMinutes(schedule) {
+    const [hh, mm] = String(schedule.timeOfDayHHMM || '09:00').split(':').map(n => parseInt(n, 10));
+    const now = new Date();
+    const target = new Date(now);
+    target.setHours(hh, mm, 0, 0);
+    if (schedule.frequency === 'daily') {
+      if (target <= now) target.setDate(target.getDate() + 1);
+    } else if (schedule.frequency === 'weekly-monday') {
+      const dowMonday = 1;
+      let daysAhead = (dowMonday - now.getDay() + 7) % 7;
+      if (daysAhead === 0 && target <= now) daysAhead = 7;
+      target.setDate(target.getDate() + daysAhead);
+    } else if (schedule.frequency === 'weekly-friday') {
+      const dowFriday = 5;
+      let daysAhead = (dowFriday - now.getDay() + 7) % 7;
+      if (daysAhead === 0 && target <= now) daysAhead = 7;
+      target.setDate(target.getDate() + daysAhead);
+    }
+    return Math.max(1, Math.round((target.getTime() - now.getTime()) / 60000));
+  }
+  function periodMinutes(schedule) {
+    return schedule.frequency === 'daily' ? 60 * 24 : 60 * 24 * 7;
+  }
+  function alarmName(scheduleId) {
+    return ALARM_PREFIX + scheduleId;
+  }
+  async function registerAlarm(schedule) {
+    if (!schedule || !schedule.enabled) return;
+    chrome.alarms.create(alarmName(schedule.id), {
+      delayInMinutes:  nextFireDelayMinutes(schedule),
+      periodInMinutes: periodMinutes(schedule)
+    });
+  }
+  async function clearAlarm(scheduleId) {
+    try { await chrome.alarms.clear(alarmName(scheduleId)); }
+    catch (_) { /* ignore */ }
+  }
+  async function reregisterAllAlarms() {
+    const existing = await chrome.alarms.getAll();
+    for (const a of existing) {
+      if (a.name && a.name.indexOf(ALARM_PREFIX) === 0) {
+        await chrome.alarms.clear(a.name);
+      }
+    }
+    const schedules = await loadSchedules();
+    for (const s of schedules) await registerAlarm(s);
+  }
+
+  /* ── Message routing from the platform bridge ── */
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message.type !== 'string') return;
+
+    if (message.type === 'AMASAMYA_schedules_sync') {
+      /* Full-set replace. Diff so we only touch alarms that changed. */
+      (async () => {
+        const incoming = Array.isArray(message.schedules) ? message.schedules : [];
+        await saveSchedules(incoming);
+        await reregisterAllAlarms();
+        sendResponse({ ok: true, count: incoming.length });
+      })();
+      return true; /* keep sendResponse alive */
+    }
+
+    if (message.type === 'AMASAMYA_schedule_delete') {
+      (async () => {
+        const list = await loadSchedules();
+        const kept = list.filter(s => s.id !== message.scheduleId);
+        await saveSchedules(kept);
+        await clearAlarm(message.scheduleId);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+
+    if (message.type === 'AMASAMYA_platform_request_runs_flush') {
+      /* Platform panel just loaded and is asking us to push any
+         unsynced runs so it can write them to Firestore. */
+      pushUnsyncedRunsToPlatform().catch(() => {});
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === 'AMASAMYA_platform_runs_synced') {
+      /* Platform confirms Firestore acknowledged these runIds.
+         We flip syncedAt on each so pushUnsyncedRunsToPlatform
+         does not re-send them. */
+      (async () => {
+        await markRunsSynced(Array.isArray(message.runIds) ? message.runIds : []);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+    return; /* not for us */
+  });
+
+  /* ── Alarm fire handler ──
+     On fire: look up the schedule, kick off Site Crawl, monitor
+     the crawl UI phase stream for 'complete' or 'error', compute
+     the summary, POST to webhook, persist run summary locally. */
+  chrome.alarms.onAlarm.addListener(async (alarm) => {
+    if (!alarm.name || alarm.name.indexOf(ALARM_PREFIX) !== 0) return;
+    const scheduleId = alarm.name.slice(ALARM_PREFIX.length);
+    const schedules = await loadSchedules();
+    const schedule = schedules.find(s => s.id === scheduleId);
+    if (!schedule || !schedule.enabled) {
+      await clearAlarm(scheduleId);
+      return;
+    }
+    await runScheduledCrawl(schedule).catch(err => {
+      console.error('[Schedules] run failed', err);
+      appendRun({
+        scheduleId: schedule.id,
+        startedAt:  Date.now(),
+        finishedAt: Date.now(),
+        pageCount:  0,
+        newFindings: 0, regressedFindings: 0,
+        unchangedFindings: 0, resolvedFindings: 0,
+        webhookDelivered: false,
+        webhookError: String(err && err.message ? err.message : err)
+      });
+    });
+  });
+
+  async function runScheduledCrawl(schedule) {
+    const startedAt = Date.now();
+    /* Accumulated diff counts across all pages the crawl completed. */
+    const totals = { new: 0, regressed: 0, unchanged: 0, resolved: 0 };
+    let pageCount = 0;
+    let completed = false;
+
+    /* Per-page hook: compute diff against the URL's previous audit
+       (if any), sum verdict counts into the totals, and rely on the
+       existing history saver (invoked upstream on audit-results
+       messages) to record this run as the new baseline. */
+    const histDeps = (self.AMASAMYAAuditHistory && typeof self.AMASAMYAAuditHistory.makeChromeStorageDeps === 'function')
+      ? self.AMASAMYAAuditHistory.makeChromeStorageDeps()
+      : null;
+
+    const hooks = {
+      onPageComplete: async (rec) => {
+        if (!rec || rec.status !== 'audited' || !Array.isArray(rec.findings)) return;
+        pageCount++;
+
+        if (!histDeps || !self.AMASAMYAAuditDiff) {
+          /* Engines missing: every current finding is 'new', nothing
+             else counts. Keeps the totals meaningful even if the diff
+             engine failed to load. */
+          totals.new += rec.findings.length;
+          return;
+        }
+        try {
+          const prior = await self.AMASAMYAAuditHistory.getPreviousAudit(rec.url, Date.now(), histDeps);
+          const previousFindings = (prior && Array.isArray(prior.findings)) ? prior.findings : [];
+          const diff = self.AMASAMYAAuditDiff.diffAudits(rec.findings, previousFindings);
+          totals.new       += diff.summary.new;
+          totals.regressed += diff.summary.regressed;
+          totals.unchanged += diff.summary.unchanged;
+          totals.resolved  += diff.summary.resolved;
+        } catch (err) {
+          console.warn('[Schedules] diff failed for', rec.url, err);
+          /* On per-page diff failure, still count something so the
+             webhook payload is informative. Fall back to counting all
+             current findings as new. */
+          totals.new += rec.findings.length;
+        }
+      },
+      onComplete: () => { completed = true; }
+    };
+
+    const input = schedule.urls && schedule.urls.length
+      ? { source: 'list', urls: schedule.urls }
+      : { source: 'sitemap', root: schedule.sitemap };
+    await startSiteCrawl(input, hooks);
+
+    /* Belt-and-braces: onComplete should have fired before startSiteCrawl
+       returns because the crawler awaits internally, but a race would
+       leave completed=false. Bounded wait keeps us safe. */
+    const t0 = Date.now();
+    while (!completed && Date.now() - t0 < 60000) {
+      await delay(200);
+    }
+
+    const summary = {
+      scheduleId: schedule.id,
+      scheduleLabel: schedule.label,
+      startedAt:  startedAt,
+      finishedAt: Date.now(),
+      pageCount:  pageCount,
+      newFindings:       totals.new,
+      regressedFindings: totals.regressed,
+      unchangedFindings: totals.unchanged,
+      resolvedFindings:  totals.resolved,
+      webhookDelivered: false,
+      webhookError: null
+    };
+
+    /* Update schedule.lastRunAt in local mirror so the panel's next
+       load shows the correct value. */
+    const list = await loadSchedules();
+    const idx = list.findIndex(s => s.id === schedule.id);
+    if (idx >= 0) {
+      list[idx].lastRunAt = summary.finishedAt;
+      list[idx].lastRunSummary = pageCount + ' pages: ' +
+        summary.newFindings + ' new, ' +
+        summary.regressedFindings + ' regressed, ' +
+        summary.unchangedFindings + ' unchanged, ' +
+        summary.resolvedFindings + ' resolved';
+      await saveSchedules(list);
+    }
+
+    if (schedule.webhookType && schedule.webhookType !== 'none' && schedule.webhookUrl) {
+      const builder = (self.AMASAMYAScheduledSummary && self.AMASAMYAScheduledSummary.buildWebhookPayload)
+        || buildWebhookPayload;
+      try {
+        const res = await fetch(schedule.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(builder(schedule, summary))
+        });
+        summary.webhookDelivered = res.ok || res.type === 'opaque';
+        if (!summary.webhookDelivered) summary.webhookError = 'HTTP ' + res.status;
+      } catch (err) {
+        summary.webhookDelivered = false;
+        summary.webhookError = String(err && err.message ? err.message : err);
+      }
+    }
+
+    await appendRun(summary);
+  }
+
+  function buildWebhookPayload(schedule, summary) {
+    /* One-line diff summary, e.g. "3 new, 1 regressed, 12 unchanged,
+       0 resolved". Same wording pattern as the v4.3.0 polite-region
+       announcement so channel readers and NVDA users hear the same
+       thing. */
+    const diffLine = summary.newFindings + ' new, ' +
+                     summary.regressedFindings + ' regressed, ' +
+                     summary.unchangedFindings + ' unchanged, ' +
+                     summary.resolvedFindings + ' resolved';
+    const line = 'AMASAMYA scheduled crawl "' + schedule.label + '" completed: '
+      + summary.pageCount + ' pages audited. ' + diffLine + '.';
+    /* Colour: red if any regression, amber if only new, blue otherwise. */
+    const color = summary.regressedFindings > 0 ? '#c93636'
+                : summary.newFindings > 0        ? '#e0a800'
+                : '#2b7bd0';
+
+    if (schedule.webhookType === 'slack') {
+      return {
+        text: line,
+        attachments: [{
+          color: color,
+          fields: [
+            { title: 'Schedule',   value: schedule.label,                  short: true },
+            { title: 'Pages',      value: String(summary.pageCount),       short: true },
+            { title: 'New',        value: String(summary.newFindings),        short: true },
+            { title: 'Regressed',  value: String(summary.regressedFindings),  short: true },
+            { title: 'Unchanged',  value: String(summary.unchangedFindings),  short: true },
+            { title: 'Resolved',   value: String(summary.resolvedFindings),   short: true },
+            { title: 'Started',    value: new Date(summary.startedAt).toISOString(),  short: true },
+            { title: 'Finished',   value: new Date(summary.finishedAt).toISOString(), short: true }
+          ]
+        }]
+      };
+    }
+    if (schedule.webhookType === 'teams') {
+      return {
+        '@type': 'MessageCard',
+        '@context': 'http://schema.org/extensions',
+        summary: line,
+        themeColor: color.replace('#', ''),
+        title: 'AMASAMYA scheduled crawl completed',
+        text: line,
+        sections: [{
+          facts: [
+            { name: 'Schedule',  value: schedule.label },
+            { name: 'Pages',     value: String(summary.pageCount) },
+            { name: 'New',       value: String(summary.newFindings) },
+            { name: 'Regressed', value: String(summary.regressedFindings) },
+            { name: 'Unchanged', value: String(summary.unchangedFindings) },
+            { name: 'Resolved',  value: String(summary.resolvedFindings) },
+            { name: 'Started',   value: new Date(summary.startedAt).toISOString() },
+            { name: 'Finished',  value: new Date(summary.finishedAt).toISOString() }
+          ]
+        }]
+      };
+    }
+    return {
+      kind: 'amasamya.scheduled.run',
+      version: '5.2',
+      schedule: {
+        id:    schedule.id,
+        label: schedule.label,
+        frequency: schedule.frequency,
+        timeOfDayHHMM: schedule.timeOfDayHHMM
+      },
+      run: {
+        startedAt:  summary.startedAt,
+        finishedAt: summary.finishedAt,
+        pageCount:  summary.pageCount,
+        newFindings:       summary.newFindings,
+        regressedFindings: summary.regressedFindings,
+        unchangedFindings: summary.unchangedFindings,
+        resolvedFindings:  summary.resolvedFindings
+      }
+    };
+  }
+
+  /* ── Missed-run replay ──
+     A schedule whose local expected fire time is in the past but
+     later than schedule.lastRunAt is treated as missed. On browser
+     startup we run one catch-up per missed schedule, serially, so
+     Monday morning does not fire a flood of parallel crawls. */
+  async function catchUpMissedRuns() {
+    if (!self.AMASAMYAScheduledSummary || typeof self.AMASAMYAScheduledSummary.isMissed !== 'function') return;
+    const now = Date.now();
+    const schedules = await loadSchedules();
+    for (const s of schedules) {
+      if (!self.AMASAMYAScheduledSummary.isMissed(s, now)) continue;
+      try {
+        await runScheduledCrawl(s);
+      } catch (err) {
+        console.warn('[Schedules] catch-up run failed for', s.id, err);
+      }
+    }
+  }
+
+  /* Rehydrate alarms on service-worker startup and on install/update.
+     MV3 workers get evicted; without this, alarms registered in a
+     previous session would still fire but the diff would drift if
+     the schedule mirror had changed. Catch-up runs after alarms
+     re-register so the "next fire" landscape is stable while we
+     replay missed ones. */
+  chrome.runtime.onStartup.addListener(async () => {
+    await reregisterAllAlarms().catch(() => {});
+    await catchUpMissedRuns().catch(() => {});
+  });
+  chrome.runtime.onInstalled.addListener(async () => {
+    await reregisterAllAlarms().catch(() => {});
+    /* No catch-up on install: a fresh install has no history. */
+  });
+})();

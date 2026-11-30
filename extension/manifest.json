@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "AMASAMYA - Accessibility Audit Tool",
-  "version": "4.3.1",
-  "description": "Blind-first WCAG 2.2 audit tool for any page or a whole site. Diff shows what changed since your last audit.",
+  "version": "5.5.2",
+  "description": "Blind-first WCAG 2.2, GIGW 3.0 & IS 17802 audit tool. VPAT 2.4 ACR exporter, site crawler, and visual audit diffs.",
   "author": "Akhilesh Malani",
-  "homepage_url": "https://amasamya.akhileshmalani.com",
+  "homepage_url": "https://amasamya.com",
   "minimum_chrome_version": "114",
 
   "permissions": [
@@ -13,7 +13,8 @@
     "sidePanel",
     "tabs",
     "storage",
-    "debugger"
+    "debugger",
+    "alarms"
   ],
 
   "host_permissions": [
@@ -60,7 +61,7 @@
 
   "content_scripts": [
     {
-      "matches": ["https://amasamya.akhileshmalani.com/*"],
+      "matches": ["https://amasamya.com/*", "https://www.amasamya.com/*", "https://platform.amasamya.com/*", "https://amasamya.akhileshmalani.com/*"],
       "js": ["content-script-platform.js"],
       "run_at": "document_idle"
     }

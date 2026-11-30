@@ -70,7 +70,7 @@
 
   function classify(el) {
     for (const rule of CATEGORY_RULES) {
-      try { if (rule.match(el)) return rule.category; } catch (_) {}
+      try { if (rule.match(el)) return rule.category; } catch (_) { /* best-effort: ignore */ }
     }
     return null;
   }
