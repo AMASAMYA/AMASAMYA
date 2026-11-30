@@ -17,7 +17,7 @@ The web platform is at [platform.amasamya.com](https://platform.amasamya.com). I
 - **Track changes.** Audit History keeps up to 10 audits for each page. It marks findings as new, regressed, unchanged, or resolved.
 - **Run scheduled crawls.** You can set up daily or weekly crawls on the web platform. The extension can send a summary to Slack, Microsoft Teams, or another webhook.
 - **Export results.** Formats include HTML, CSV, JSON, SARIF, plain text, and a report you can save as a PDF.
-- **Use optional Vision AI.** Three tools use your own Anthropic, OpenAI, or Google Gemini API key.
+- **Use optional Vision AI.** Two tools, Focus Indicator Narrator and Visual Layout Auditor, use your own Anthropic, OpenAI, or Google Gemini API key.
 
 ## Limits
 
